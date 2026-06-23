@@ -28,7 +28,7 @@ venv/
 .venv
 
 # Debug and test files
-CLAUDE.md
+# CLAUDE.md  # 保留 CLAUDE.md 供 AI agent 使用
 debug/
 debug_*.py
 test_*.py
