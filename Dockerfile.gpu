@@ -10,13 +10,34 @@ RUN chmod 777 /MoneyPrinterTurbo
 
 ENV PYTHONPATH="/MoneyPrinterTurbo"
 
-# Install Python 3.11 and system dependencies
+# Install Python 3.11, system dependencies, and Chromium browser deps (for social-auto-upload)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         software-properties-common \
         git \
         imagemagick \
         ffmpeg \
         curl \
+        xvfb \
+        libnss3 \
+        libatk-bridge2.0-0 \
+        libcups2 \
+        libdrm2 \
+        libdbus-1-3 \
+        libxkbcommon0 \
+        libgbm1 \
+        libasound2 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxfixes3 \
+        libxrandr2 \
+        libpango-1.0-0 \
+        libcairo2 \
+        libatk1.0-0 \
+        libgdk-pixbuf-2.0-0 \
+        libgtk-3-0 \
+        libx11-xcb1 \
+        libxcb-dri3-0 \
+        fonts-wqy-zenhei \
         && add-apt-repository ppa:deadsnakes/ppa \
         && apt-get update && apt-get install -y --no-install-recommends \
         python3.11 \
@@ -31,6 +52,51 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Fix security policy for ImageMagick
 RUN sed -i '/<policy domain="path" rights="none" pattern="@\*"/d' /etc/ImageMagick-6/policy.xml
+
+# ===================================================================
+# Install social-auto-upload (社媒自动上传)
+# ===================================================================
+
+ENV SAU_REPO_DIR="/opt/social-auto-upload"
+ENV SAU_VENV="${SAU_REPO_DIR}/venv"
+
+RUN git clone --depth=1 https://github.com/dreammis/social-auto-upload.git ${SAU_REPO_DIR} \
+    && python3 -m venv ${SAU_VENV} \
+    && ${SAU_VENV}/bin/pip install --no-cache-dir \
+        -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+        -e ${SAU_REPO_DIR} \
+        biliup \
+    || ( \
+        echo "Aliyun PyPI failed for SAU, trying Tsinghua..." \
+        && ${SAU_VENV}/bin/pip install --no-cache-dir \
+            -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/ --trusted-host mirrors.tuna.tsinghua.edu.cn \
+            -e ${SAU_REPO_DIR} \
+            biliup \
+    )
+
+# Patch conf.py for Docker: use env vars for config overrides
+RUN cp ${SAU_REPO_DIR}/conf.example.py ${SAU_REPO_DIR}/conf.py && \
+    echo "" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "# --- Docker environment overrides ---" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "import os" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "if os.environ.get('SAU_BASE_DIR'):" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "    BASE_DIR = Path(os.environ['SAU_BASE_DIR']).resolve()" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "if os.environ.get('SAU_CHROME_HEADLESS', '').lower() == 'false':" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "    LOCAL_CHROME_HEADLESS = False" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "_ytp = os.environ.get('SAU_YT_PROXY', '')" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "if _ytp and _ytp.lower() != 'none':" >> ${SAU_REPO_DIR}/conf.py && \
+    echo "    YT_PROXY = _ytp" >> ${SAU_REPO_DIR}/conf.py
+
+# Install Chromium for patchright (browser automation)
+RUN xvfb-run --auto-servernum ${SAU_VENV}/bin/patchright install chromium \
+    || echo "patchright install chromium skipped (may not be available for this arch)"
+
+# Create cookies directory for persistent login sessions
+RUN mkdir -p ${SAU_REPO_DIR}/cookies && chmod 777 ${SAU_REPO_DIR}/cookies
+
+# ===================================================================
+# Install MoneyPrinterTurbo Python dependencies
+# ===================================================================
 
 # Copy only the requirements.txt first to leverage Docker cache
 COPY requirements.txt ./
@@ -48,8 +114,14 @@ RUN python3 -m pip install --no-cache-dir \
 # Now copy the rest of the codebase into the image
 COPY . .
 
-# Expose the port the app runs on
-EXPOSE 8501
+# Setup entrypoint for cookie injection from environment variables
+COPY scripts/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
 
-# Command to run the application
+# Expose the port the app runs on
+EXPOSE 8501 8080
+
+# Use entrypoint to decode cookies from env vars before starting
+ENTRYPOINT ["/entrypoint.sh"]
+# Default command (can be overridden by docker-compose)
 CMD ["streamlit", "run", "./webui/Main.py","--browser.serverAddress=127.0.0.1","--server.enableCORS=True","--browser.gatherUsageStats=False"]

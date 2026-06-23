@@ -8,7 +8,7 @@ from loguru import logger
 from app.config import config
 from app.models import const
 from app.models.schema import VideoConcatMode, VideoParams
-from app.services import llm, material, subtitle, video, voice, upload_post
+from app.services import llm, material, social_upload, subtitle, video, voice, upload_post
 from app.services import state as sm
 from app.utils import utils
 
@@ -368,6 +368,42 @@ def start(task_id, params: VideoParams, stop_at: str = "video"):
             else:
                 logger.warning(f"⚠️ Failed to cross-post: {video_path} - {result.get('error', 'Unknown error')}")
 
+    # 8. Cross-post to Chinese social media platforms via social-auto-upload
+    social_upload_results = []
+    if social_upload.is_social_configured() and social_upload.social_upload_service.auto_upload:
+        logger.info("\n\n## cross-posting videos to social platforms (抖音/快手/小红书/B站/YouTube)")
+        # Prepare title, description and tags from generated content
+        upload_title = params.video_subject or "精彩视频"
+        # Use first 200 chars of script as description
+        upload_desc = ""
+        if video_script:
+            upload_desc = video_script[:200] if len(video_script) > 200 else video_script
+        if not upload_desc:
+            upload_desc = upload_title
+        # Use search terms as tags (first 3)
+        upload_tags = ""
+        if isinstance(video_terms, list) and video_terms:
+            upload_tags = ",".join(video_terms[:3])
+        elif isinstance(video_terms, str) and video_terms:
+            upload_tags = video_terms
+
+        for video_path in final_video_paths:
+            results = social_upload.cross_post_social(
+                video_path=video_path,
+                title=upload_title,
+                desc=upload_desc,
+                tags=upload_tags,
+            )
+            social_upload_results.extend(results)
+            for r in results:
+                if r.get("success"):
+                    logger.info(f"✅ Social posted to {r.get('platform')}: {video_path}")
+                else:
+                    logger.warning(
+                        f"⚠️ Social post failed [{r.get('platform')}]: "
+                        f"{r.get('stderr', r.get('error', 'Unknown'))}"
+                    )
+
     kwargs = {
         "videos": final_video_paths,
         "combined_videos": combined_video_paths,
@@ -378,6 +414,7 @@ def start(task_id, params: VideoParams, stop_at: str = "video"):
         "subtitle_path": subtitle_path,
         "materials": downloaded_videos,
         "cross_post_results": cross_post_results if cross_post_results else None,
+        "social_upload_results": social_upload_results if social_upload_results else None,
     }
     sm.state.update_task(
         task_id, state=const.TASK_STATE_COMPLETE, progress=100, **kwargs

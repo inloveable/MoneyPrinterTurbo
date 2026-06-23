@@ -1,0 +1,23 @@
+# ===================================================================
+# 仅抖音的极简 docker-compose 方案
+# 
+# 只需 3 步：
+#   1. 本地登录抖音一次: bash scripts/douyin_login.sh myaccount
+#   2. 设置环境变量: export DOUYIN_COOKIE_BASE64=$(base64 cookies/douyin_myaccount.json)
+#   3. 启动: docker-compose -f docker-compose.yml -f docker-compose.douyin.yml up -d
+# ===================================================================
+
+services:
+  webui:
+    environment:
+      # 抖音 cookie（base64 编码），启动时自动解码写入 cookie 文件
+      - DOUYIN_COOKIE_BASE64=${DOUYIN_COOKIE_BASE64:-}
+      - DOUYIN_ACCOUNT=${DOUYIN_ACCOUNT:-default}
+      # 健康检查通知 webhook（可选，cookie 过期时推送）
+      - NOTIFY_WEBHOOK=${NOTIFY_WEBHOOK:-}
+
+  api:
+    environment:
+      - DOUYIN_COOKIE_BASE64=${DOUYIN_COOKIE_BASE64:-}
+      - DOUYIN_ACCOUNT=${DOUYIN_ACCOUNT:-default}
+      - NOTIFY_WEBHOOK=${NOTIFY_WEBHOOK:-}

@@ -31,6 +31,7 @@ from app.models.schema import (
 )
 from app.services import state as sm
 from app.services import task as tm
+from app.services import social_upload
 from app.utils import file_security, utils
 
 # 认证依赖项
@@ -401,3 +402,67 @@ async def download_video(request: Request, file_path: str):
         filename=f"{filename}{extension}",
         media_type=f"video/{extension[1:]}",
     )
+
+
+@router.get("/health/douyin", summary="Check douyin cookie health")
+def health_check_douyin(request: Request):
+    """
+    Health check for douyin auto-upload cookie.
+
+    Returns cookie status: healthy / expired / missing / disabled.
+    Call this from cron or monitoring tools every few hours.
+    """
+    _ = request
+    result = social_upload.douyin_health()
+    return utils.get_response(200, result)
+
+
+from pydantic import BaseModel
+from fastapi import HTTPException
+import base64 as b64
+import os as _os
+
+
+class DouyinCookieUpdateRequest(BaseModel):
+    account: str = "default"
+    cookie_base64: str  # base64-encoded cookie JSON content
+    update_token: str = ""  # simple shared secret for auth
+
+
+@router.post("/douyin/update-cookie", summary="Hot-update douyin cookie (from local relogin)")
+def update_douyin_cookie(request: Request, body: DouyinCookieUpdateRequest):
+    """
+    Accept a fresh douyin cookie (base64-encoded) and write it to the cookie directory.
+
+    This allows a **local machine** to re-login (scan QR code) and push the new cookie
+    to the **remote server** without SSH — the server stays running, no restart needed.
+
+    Auth: ``update_token`` must match the ``DOUYIN_UPDATE_TOKEN`` env var on the server.
+    """
+    expected_token = _os.environ.get("DOUYIN_UPDATE_TOKEN", "")
+    if expected_token and body.update_token != expected_token:
+        raise HTTPException(status_code=403, detail="Invalid update_token")
+
+    try:
+        cookie_json = b64.b64decode(body.cookie_base64).decode("utf-8")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 cookie data")
+
+    cookie_file = social_upload.social_upload_service.get_account_file_path("douyin", body.account)
+    cookie_dir = _os.path.dirname(cookie_file)
+    _os.makedirs(cookie_dir, exist_ok=True)
+
+    with open(cookie_file, "w") as f:
+        f.write(cookie_json)
+    _os.chmod(cookie_file, 0o600)
+
+    logger.success(f"[douyin] cookie hot-updated: {cookie_file}")
+
+    # Verify the new cookie works
+    verify = social_upload.social_upload_service.check_account("douyin", body.account)
+    return utils.get_response(200, {
+        "ok": verify.get("success", False),
+        "cookie_file": cookie_file,
+        "message": "Cookie updated and verified" if verify.get("success") else "Cookie written but verification failed — try again",
+        "detail": verify.get("stderr", ""),
+    })

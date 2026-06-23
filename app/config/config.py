@@ -38,6 +38,7 @@ def save_config():
         _cfg["azure"] = azure
         _cfg["siliconflow"] = siliconflow
         _cfg["ui"] = ui
+        _cfg["social_upload"] = social_upload
         f.write(toml.dumps(_cfg))
 
 
@@ -53,6 +54,7 @@ ui = _cfg.get(
         "hide_log": False,
     },
 )
+social_upload = _cfg.get("social_upload", {})
 
 hostname = socket.gethostname()
 

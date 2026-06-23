@@ -149,6 +149,8 @@ def _generate_response(prompt: str) -> str:
                 base_url = config.app.get("deepseek_base_url")
                 if not base_url:
                     base_url = "https://api.deepseek.com"
+                deepseek_thinking_type = config.app.get("deepseek_thinking_type", "disabled")
+                deepseek_reasoning_effort = config.app.get("deepseek_reasoning_effort", "high")
             elif llm_provider == "modelscope":
                 api_key = config.app.get("modelscope_api_key")
                 model_name = config.app.get("modelscope_model_name")
@@ -431,9 +433,19 @@ def _generate_response(prompt: str) -> str:
                     base_url=base_url,
                 )
 
-            response = client.chat.completions.create(
-                model=model_name, messages=[{"role": "user", "content": prompt}]
-            )
+            # DeepSeek V4: pass thinking params via extra_body
+            extra_body = {}
+            if llm_provider == "deepseek":
+                thinking_type = config.app.get("deepseek_thinking_type", "disabled")
+                reasoning_effort = config.app.get("deepseek_reasoning_effort", "high")
+                extra_body["thinking"] = {"type": thinking_type}
+                if thinking_type == "enabled":
+                    extra_body["reasoning_effort"] = reasoning_effort
+
+            kwargs = {"model": model_name, "messages": [{"role": "user", "content": prompt}]}
+            if extra_body:
+                kwargs["extra_body"] = extra_body
+            response = client.chat.completions.create(**kwargs)
             if response:
                 if isinstance(response, ChatCompletion):
                     return _extract_chat_completion_text(response, llm_provider)
@@ -453,10 +465,12 @@ def _generate_response(prompt: str) -> str:
 
 
 def generate_script(
-    video_subject: str, language: str = "", paragraph_number: int = 1
+    video_subject: str, language: str = "", paragraph_number: int = 1,
+    skill_prompt: str = ""
 ) -> str:
     prompt = f"""
 # Role: Video Script Generator
+{skill_prompt}
 
 ## Goals:
 Generate a script for a video, depending on the subject of the video.
@@ -526,9 +540,11 @@ Generate a script for a video, depending on the subject of the video.
     return final_script.strip()
 
 
-def generate_terms(video_subject: str, video_script: str, amount: int = 5) -> List[str]:
+def generate_terms(video_subject: str, video_script: str, amount: int = 5,
+                  skill_prompt: str = "") -> List[str]:
     prompt = f"""
 # Role: Video Search Terms Generator
+{skill_prompt}
 
 ## Goals:
 Generate {amount} search terms for stock videos, depending on the subject of a video.

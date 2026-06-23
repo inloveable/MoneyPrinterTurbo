@@ -1,74 +1,60 @@
-# Use an official Python runtime as a parent image
 FROM python:3.11-slim-bullseye
 
-# Set the working directory in the container
 WORKDIR /MoneyPrinterTurbo
-
-# 设置/MoneyPrinterTurbo目录权限为777
 RUN chmod 777 /MoneyPrinterTurbo
-
 ENV PYTHONPATH="/MoneyPrinterTurbo"
 
-# Install system dependencies with domestic mirrors first for stability
-RUN echo "deb http://mirrors.aliyun.com/debian bullseye main" > /etc/apt/sources.list && \
-    echo "deb http://mirrors.aliyun.com/debian-security bullseye-security main" >> /etc/apt/sources.list && \
-    ( \
-        for i in 1 2 3; do \
-            echo "Attempt $i: Using Aliyun mirror"; \
-            apt-get update && apt-get install -y --no-install-recommends \
-                git \
-                imagemagick \
-                ffmpeg && break || \
-            echo "Attempt $i failed, retrying..."; \
-            if [ $i -eq 3 ]; then \
-                echo "Aliyun mirror failed, switching to Tsinghua mirror"; \
-                sed -i 's/mirrors.aliyun.com/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list && \
-                sed -i 's/mirrors.aliyun.com\/debian-security/mirrors.tuna.tsinghua.edu.cn\/debian-security/g' /etc/apt/sources.list && \
-                ( \
-                    apt-get update && apt-get install -y --no-install-recommends \
-                        git \
-                        imagemagick \
-                        ffmpeg || \
-                    ( \
-                        echo "Tsinghua mirror failed, switching to default Debian mirror"; \
-                        sed -i 's/mirrors.tuna.tsinghua.edu.cn/deb.debian.org/g' /etc/apt/sources.list && \
-                        sed -i 's/mirrors.tuna.tsinghua.edu.cn\/debian-security/security.debian.org/g' /etc/apt/sources.list; \
-                        apt-get update && apt-get install -y --no-install-recommends \
-                            git \
-                            imagemagick \
-                            ffmpeg; \
-                    ); \
-                ); \
-            fi; \
-            sleep 5; \
-        done \
-    ) && rm -rf /var/lib/apt/lists/*
+# Use Aliyun mirror for apt
+RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list && \
+    sed -i 's/security.debian.org/mirrors.aliyun.com\/debian-security/g' /etc/apt/sources.list
 
-# Fix security policy for ImageMagick
-RUN sed -i '/<policy domain="path" rights="none" pattern="@\*"/d' /etc/ImageMagick-6/policy.xml
+# Single layer: all system deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git imagemagick ffmpeg xvfb \
+    libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 \
+    libxkbcommon0 libgbm1 libasound2 libxcomposite1 libxdamage1 \
+    libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatk1.0-0 \
+    libgdk-pixbuf-2.0-0 libgtk-3-0 libx11-xcb1 libxcb-dri3-0 \
+    fonts-wqy-zenhei \
+    && rm -rf /var/lib/apt/lists/*
 
-# Copy only the requirements.txt first to leverage Docker cache
+# Fix ImageMagick policy
+RUN sed -i '/<policy domain="path" rights="none" pattern="@\*"/d' /etc/ImageMagick-6/policy.xml 2>/dev/null; true
+
+# === Install social-auto-upload ===
+ENV SAU_REPO_DIR="/opt/social-auto-upload"
+ENV SAU_VENV="${SAU_REPO_DIR}/venv"
+
+RUN git clone --depth=1 https://github.com/dreammis/social-auto-upload.git ${SAU_REPO_DIR} && \
+    python3 -m venv ${SAU_VENV} && \
+    ${SAU_VENV}/bin/pip install --no-cache-dir \
+        -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+        -e ${SAU_REPO_DIR} biliup
+
+# Patch conf.py for env var overrides
+RUN cp ${SAU_REPO_DIR}/conf.example.py ${SAU_REPO_DIR}/conf.py && \
+    printf '\n# --- Docker env overrides ---\nimport os\nfrom pathlib import Path\nif os.environ.get("SAU_BASE_DIR"): BASE_DIR = Path(os.environ["SAU_BASE_DIR"]).resolve()\nif os.environ.get("SAU_CHROME_HEADLESS","").lower()=="false": LOCAL_CHROME_HEADLESS=False\n_ytp=os.environ.get("SAU_YT_PROXY","")\nif _ytp and _ytp.lower()!="none": YT_PROXY=_ytp\n' >> ${SAU_REPO_DIR}/conf.py
+
+# Install Chromium for patchright (runs in xvfb)
+RUN xvfb-run --auto-servernum ${SAU_VENV}/bin/patchright install chromium || \
+    (echo "patchright chromium install failed, will retry on server if needed")
+
+# Create cookies dir
+RUN mkdir -p ${SAU_REPO_DIR}/cookies && chmod 777 ${SAU_REPO_DIR}/cookies
+
+# === Install Python deps ===
 COPY requirements.txt ./
+RUN pip install --no-cache-dir \
+    -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+    -r requirements.txt
 
-# Install Python dependencies with domestic mirrors first and retry logic
-RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com --retries 3 --timeout 60 -r requirements.txt || \
-    pip install --no-cache-dir -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/ --trusted-host mirrors.tuna.tsinghua.edu.cn --retries 3 --timeout 60 -r requirements.txt || \
-    pip install --no-cache-dir --retries 3 --timeout 60 -r requirements.txt
-
-# Now copy the rest of the codebase into the image
+# === Copy app code ===
 COPY . .
 
-# Expose the port the app runs on
-EXPOSE 8501
+# Entrypoint
+COPY scripts/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
 
-# Command to run the application
+EXPOSE 8501 8080
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["streamlit", "run", "./webui/Main.py","--browser.serverAddress=127.0.0.1","--server.enableCORS=True","--browser.gatherUsageStats=False"]
-
-# 1. Build the Docker image using the following command
-# docker build -t moneyprinterturbo .
-
-# 2. Run the Docker container using the following command
-## For Linux or MacOS:
-# docker run -v $(pwd)/config.toml:/MoneyPrinterTurbo/config.toml -v $(pwd)/storage:/MoneyPrinterTurbo/storage -p 8501:8501 moneyprinterturbo
-## For Windows:
-# docker run -v ${PWD}/config.toml:/MoneyPrinterTurbo/config.toml -v ${PWD}/storage:/MoneyPrinterTurbo/storage -p 8501:8501 moneyprinterturbo

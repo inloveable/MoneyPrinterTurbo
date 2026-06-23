@@ -127,9 +127,16 @@ minimax_model_name = "MiniMax-M2.7"
 
 ########## DeepSeek API Key
 # Visit https://platform.deepseek.com/api_keys to get your API key
+# DeepSeek V4 models: "deepseek-v4-flash" (fast), "deepseek-v4-pro" (strong, supports thinking)
+# Thinking mode: set deepseek_thinking_type = "enabled" to enable chain-of-thought reasoning
 deepseek_api_key = ""
 deepseek_base_url = "https://api.deepseek.com"
-deepseek_model_name = "deepseek-chat"
+deepseek_model_name = "deepseek-v4-flash"
+# Thinking mode config (only effective when model is "deepseek-v4-pro")
+# deepseek_thinking_type: "enabled" or "disabled" (default: "disabled" for flash, "enabled" for pro)
+# deepseek_reasoning_effort: "high" or "max" (default: "high")
+deepseek_thinking_type = "disabled"
+deepseek_reasoning_effort = "high"
 
 
 ########## ModelScope API Key
@@ -298,3 +305,61 @@ upload_post_platforms = ["tiktok", "instagram"]
 
 # Automatically cross-post videos after generation (if false, you'll need to call the API manually)
 upload_post_auto_upload = false
+
+########## Social Auto Upload (社媒自动上传 - social-auto-upload 集成)
+# 自动将生成的视频发布到国内社交媒体平台。
+# 基于 dreammis/social-auto-upload 项目 (https://github.com/dreammis/social-auto-upload)
+# 支持: 抖音、快手、小红书、B站、YouTube、微信视频号
+#
+# 使用前准备:
+# 1. 本地登录各平台账号（扫二维码），生成 cookie 文件:
+#    sau douyin login --account myaccount
+#    然后将 cookie 文件放入 storage/social_cookies/ 目录供 docker 挂载
+# 2. 或使用 docker exec 在容器内登录（需要 xvfb）
+#
+# B站特殊说明: 基于 biliup 命令行工具，login 需要交互式终端。建议在本地终端执行登录。
+
+[social_upload]
+# 总开关: 是否启用社媒自动上传功能
+enabled = false
+# 视频生成完成后自动上传（false 时仅记录日志，需手动触发上传）
+auto_upload = false
+# 默认标签（逗号分隔），每个上传都会追加
+default_tags = ""
+# 浏览器是否无头模式（headless）。云端部署保持 true
+headless = true
+# YouTube 代理（被墙地区必需），格式 http://host:port，留空表示不使用代理
+youtube_proxy = ""
+
+# --- 各平台配置 ---
+# 每个平台需设置: enabled=true/false, account=你的账号别名
+
+[social_upload.douyin]
+enabled = false
+account = ""
+
+[social_upload.kuaishou]
+enabled = false
+account = ""
+
+[social_upload.xiaohongshu]
+enabled = false
+account = ""
+
+[social_upload.bilibili]
+enabled = false
+account = ""
+# B站分区ID: 249=生活, 17=搞笑, 1=动画, 3=音乐, 4=游戏, 35=影视, 更多见 https://member.bilibili.com
+tid = 249
+
+[social_upload.youtube]
+enabled = false
+account = ""
+# 视频可见性: public（公开）, unlisted（不公开）, private（私享）
+visibility = "public"
+# 播放列表名称（可选），视频会添加到该列表
+playlist = ""
+
+[social_upload.tencent]
+enabled = false
+account = ""

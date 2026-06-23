@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import webbrowser
 from uuid import UUID, uuid4
 
@@ -69,6 +70,17 @@ if "ui_language" not in st.session_state:
 if "local_video_materials" not in st.session_state:
     # 记住用户最近一次已经落盘的本地素材，避免仅修改文案后二次生成时丢失素材列表。
     st.session_state["local_video_materials"] = []
+
+if "pending_generate_script" not in st.session_state:
+    st.session_state["pending_generate_script"] = False
+if "pending_generate_terms" not in st.session_state:
+    st.session_state["pending_generate_terms"] = False
+if "gen_video_subject" not in st.session_state:
+    st.session_state["gen_video_subject"] = ""
+if "gen_video_language" not in st.session_state:
+    st.session_state["gen_video_language"] = ""
+if "gen_video_script" not in st.session_state:
+    st.session_state["gen_video_script"] = ""
 
 # 加载语言文件
 locales = utils.load_locales(i18n_dir)
@@ -520,6 +532,66 @@ with left_panel:
             key="video_subject_input",
         ).strip()
 
+        # ===== Skill 选择 =====
+        skill_file = os.path.join(root_dir, "skills.json")
+        if os.path.exists(skill_file):
+            with open(skill_file, "r", encoding="utf-8") as f:
+                skills = json.load(f)
+        else:
+            skills = []
+        skill_names = ["（无 Skill）"] + [s["name"] for s in skills]
+        saved_skill = st.session_state.get("selected_skill_name", "（无 Skill）")
+        skill_index = 0
+        if saved_skill in skill_names:
+            skill_index = skill_names.index(saved_skill)
+        selected_skill_name = st.selectbox(
+            "🎯 Skill（视频风格模板）",
+            options=skill_names,
+            index=skill_index,
+            key="skill_selector",
+        )
+        st.session_state["selected_skill_name"] = selected_skill_name
+        if selected_skill_name != "（无 Skill）":
+            matched = [s for s in skills if s["name"] == selected_skill_name]
+            if matched:
+                st.session_state["selected_skill_prompt"] = matched[0].get("prompt", "")
+                st.caption(f"✅ 已加载 Skill：{selected_skill_name}")
+            else:
+                st.session_state["selected_skill_prompt"] = ""
+        else:
+            st.session_state["selected_skill_prompt"] = ""
+
+        # ===== 管理 Skill =====
+        with st.expander("🛠️ 管理 Skill", expanded=False):
+            m_col1, m_col2 = st.columns(2)
+            with m_col1:
+                new_skill_name = st.text_input("Skill 名称", key="new_skill_name")
+                new_skill_prompt = st.text_area("Skill Prompt（风格描述）", key="new_skill_prompt", height=120)
+                if st.button("➕ 添加/更新 Skill", key="add_skill_btn"):
+                    if not new_skill_name:
+                        st.error("请输入 Skill 名称")
+                    elif not new_skill_prompt:
+                        st.error("请输入 Skill Prompt")
+                    else:
+                        exist_idx = next((i for i, s in enumerate(skills) if s["name"] == new_skill_name), None)
+                        if exist_idx is not None:
+                            skills[exist_idx]["prompt"] = new_skill_prompt
+                        else:
+                            skills.append({"name": new_skill_name, "prompt": new_skill_prompt})
+                        with open(skill_file, "w", encoding="utf-8") as f:
+                            json.dump(skills, f, ensure_ascii=False, indent=2)
+                        st.success(f"Skill「{new_skill_name}」已保存")
+                        st.rerun()
+            with m_col2:
+                if skills:
+                    del_skill_name = st.selectbox("删除 Skill", options=[s["name"] for s in skills], key="del_skill_select")
+                    if st.button("🗑️ 删除 Skill", key="del_skill_btn"):
+                        skills = [s for s in skills if s["name"] != del_skill_name]
+                        with open(skill_file, "w", encoding="utf-8") as f:
+                            json.dump(skills, f, ensure_ascii=False, indent=2)
+                        st.success(f"Skill「{del_skill_name}」已删除")
+                        st.rerun()
+
         video_languages = [
             (tr("Auto Detect"), ""),
         ]
@@ -541,18 +613,10 @@ with left_panel:
         if st.button(
             tr("Generate Video Script and Keywords"), key="auto_generate_script"
         ):
-            with st.spinner(tr("Generating Video Script and Keywords")):
-                script = llm.generate_script(
-                    video_subject=params.video_subject, language=params.video_language
-                )
-                terms = llm.generate_terms(params.video_subject, script)
-                if "Error: " in script:
-                    st.error(tr(script))
-                elif "Error: " in terms:
-                    st.error(tr(terms))
-                else:
-                    st.session_state["video_script"] = script
-                    st.session_state["video_terms"] = ", ".join(terms)
+            st.session_state["gen_video_subject"] = params.video_subject
+            st.session_state["gen_video_language"] = params.video_language
+            st.session_state["pending_generate_script"] = True
+            st.rerun()
         params.video_script = st.text_area(
             tr("Video Script"), value=st.session_state["video_script"], height=280
         )
@@ -560,13 +624,10 @@ with left_panel:
             if not params.video_script:
                 st.error(tr("Please Enter the Video Subject"))
                 st.stop()
-
-            with st.spinner(tr("Generating Video Keywords")):
-                terms = llm.generate_terms(params.video_subject, params.video_script)
-                if "Error: " in terms:
-                    st.error(tr(terms))
-                else:
-                    st.session_state["video_terms"] = ", ".join(terms)
+            st.session_state["gen_video_subject"] = params.video_subject
+            st.session_state["gen_video_script"] = params.video_script
+            st.session_state["pending_generate_terms"] = True
+            st.rerun()
 
         params.video_terms = st.text_area(
             tr("Video Keywords"), value=st.session_state["video_terms"]
@@ -1040,6 +1101,43 @@ with right_panel:
                     config.app["pixabay_api_keys"].remove(delete_key)
                     config.save_config()
                     st.success(tr("Pixabay API Key deleted successfully"))
+
+# Handle pending operations (after UI rendering to avoid blocking)
+if st.session_state.get("pending_generate_script"):
+    st.session_state["pending_generate_script"] = False
+    video_subject = st.session_state["gen_video_subject"]
+    video_language = st.session_state["gen_video_language"]
+    skill_prompt = st.session_state.get("selected_skill_prompt", "")
+    with st.spinner(tr("Generating Video Script and Keywords")):
+        script = llm.generate_script(
+            video_subject=video_subject, language=video_language,
+            skill_prompt=skill_prompt
+        )
+        terms = llm.generate_terms(video_subject, script, skill_prompt=skill_prompt)
+        if "Error: " in script:
+            st.error(tr(script))
+        elif "Error: " in terms:
+            st.error(tr(terms))
+        else:
+            st.session_state["video_script"] = script
+            st.session_state["video_terms"] = ", ".join(terms)
+    st.rerun()
+
+if st.session_state.get("pending_generate_terms"):
+    st.session_state["pending_generate_terms"] = False
+    video_subject = st.session_state["gen_video_subject"]
+    video_script = st.session_state["gen_video_script"]
+    skill_prompt = st.session_state.get("selected_skill_prompt", "")
+    if not video_script:
+        st.error(tr("Please Enter the Video Subject"))
+        st.stop()
+    with st.spinner(tr("Generating Video Keywords")):
+        terms = llm.generate_terms(video_subject, video_script, skill_prompt=skill_prompt)
+        if "Error: " in terms:
+            st.error(tr(terms))
+        else:
+            st.session_state["video_terms"] = ", ".join(terms)
+    st.rerun()
 
 start_button = st.button(tr("Generate Video"), use_container_width=True, type="primary")
 if start_button:
