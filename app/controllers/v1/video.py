@@ -32,6 +32,7 @@ from app.models.schema import (
 from app.services import state as sm
 from app.services import task as tm
 from app.services import social_upload
+from app.services import topic_picker
 from app.utils import file_security, utils
 
 # 认证依赖项
@@ -466,3 +467,66 @@ def update_douyin_cookie(request: Request, body: DouyinCookieUpdateRequest):
         "message": "Cookie updated and verified" if verify.get("success") else "Cookie written but verification failed — try again",
         "detail": verify.get("stderr", ""),
     })
+
+
+class TopicPickRequest(BaseModel):
+    top_n: int = 5
+    hours: int = 48
+
+
+@router.get("/topics/pick", summary="AI auto-pick trending topics from RSS feeds")
+async def pick_topics(request: Request, top_n: int = 5, hours: int = 48):
+    """
+    从 RSS 源自动选题：抓取 → LLM 评分筛选 → 返回 Top N 选题。
+
+    每个选题含 title_cn、score、category、summary、pick_reason。
+    可直接用 title_cn 作为 video_subject 生成视频。
+    """
+    _ = request
+    picks = await topic_picker.pick_topics(top_n=top_n, hours=hours)
+    return utils.get_response(200, {
+        "count": len(picks),
+        "topics": picks,
+    })
+
+
+@router.get("/topics/random", summary="Get one random topic for video generation")
+async def random_topic(request: Request):
+    """
+    获取一个随机选题标题，可直接用作 video_subject。
+    从当日选题日报中随机选取。
+    """
+    _ = request
+    topic = topic_picker.get_random_topic()
+    if topic:
+        return utils.get_response(200, {"topic": topic})
+    return utils.get_response(200, {"topic": None, "message": "无可用选题，请先调用 /topics/pick 生成选题"})
+
+
+@router.get("/health/social", summary="Health check for all social media platforms")
+def health_check_all_social(request: Request):
+    """
+    检查所有已启用社媒平台的 cookie 健康状态。
+
+    返回每个平台的 status: healthy / warning / expired / missing / disabled。
+    """
+    _ = request
+    results = social_upload.all_platforms_health()
+    return utils.get_response(200, {"platforms": results})
+
+
+@router.get("/health/daily", summary="Daily summary - check everything at once")
+def health_daily_summary(request: Request):
+    """
+    每日摘要：一次调用查看所有平台状态。
+
+    返回:
+    - summary: "✅ 全部正常" / "⚠️ N个平台即将过期" / "❌ N个平台异常"
+    - healthy / warning / error 计数
+    - details: 每个平台的详细状态
+
+    建议每天调用一次即可。
+    """
+    _ = request
+    result = social_upload.daily_summary()
+    return utils.get_response(200, result)

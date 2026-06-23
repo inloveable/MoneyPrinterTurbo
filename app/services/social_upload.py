@@ -492,6 +492,110 @@ class SocialUploadService:
             logger.warning(f"Webhook 发送异常: {e}")
 
 
+    # -- generic: per-platform health check + daily summary --
+
+    _PLATFORM_LABELS = {
+        "douyin": "抖音",
+        "kuaishou": "快手",
+        "xiaohongshu": "小红书",
+        "bilibili": "B站",
+        "youtube": "YouTube",
+        "tencent": "微信视频号",
+    }
+
+    def platform_health_check(self, platform: str) -> Dict:
+        """Generic health check for any platform."""
+        label = self._PLATFORM_LABELS.get(platform, platform)
+        cfg = self._get_platform_cfg(platform)
+
+        if not cfg.get("enabled"):
+            return {"platform": platform, "label": label, "ok": True, "status": "disabled", "message": f"{label}未启用"}
+
+        account = cfg.get("account", "")
+        if not account:
+            return {"platform": platform, "label": label, "ok": False, "status": "no_account", "message": f"{label}未配置账号"}
+
+        cookie_file = self.get_account_file_path(platform, account)
+
+        if not os.path.isfile(cookie_file):
+            return {"platform": platform, "label": label, "ok": False, "status": "missing", "message": f"Cookie不存在", "cookie_file": cookie_file}
+
+        import time
+        cookie_age_days = (time.time() - os.path.getmtime(cookie_file)) / 86400.0
+
+        result = self.check_account(platform, account)
+
+        if not result.get("success"):
+            return {
+                "platform": platform, "label": label, "ok": False, "status": "expired",
+                "message": f"{label}Cookie已过期 ({cookie_age_days:.0f}d)",
+                "cookie_age_days": round(cookie_age_days, 1), "cookie_file": cookie_file,
+            }
+
+        status = "healthy"
+        warning = None
+        if cookie_age_days > 5:
+            status = "warning"
+            warning = f"{label}Cookie已使用{cookie_age_days:.0f}天，即将过期"
+
+        return {
+            "platform": platform, "label": label, "ok": True, "status": status,
+            "message": f"{label}正常 ({cookie_age_days:.0f}d)",
+            "cookie_age_days": round(cookie_age_days, 1),
+            "warning": warning,
+        }
+
+    def health_check_all(self) -> List[Dict]:
+        """Check health of all enabled platforms."""
+        results = []
+        for platform in _SUPPORTED_PLATFORMS:
+            results.append(self.platform_health_check(platform))
+        return results
+
+    def daily_summary(self) -> Dict:
+        """
+        每日摘要：一次调用查看所有状态。
+
+        Returns:
+            {
+                "date": "2026-06-23",
+                "summary": "✅ 全部正常",
+                "healthy": int, "warning": int, "error": int,
+                "details": [{platform, label, status, message, ...}]
+            }
+        """
+        import time
+        results = self.health_check_all()
+
+        healthy_count = sum(1 for r in results if r["status"] in ("healthy", "disabled"))
+        warning_count = sum(1 for r in results if r["status"] == "warning")
+        error_count = sum(1 for r in results if r["status"] in ("expired", "missing", "no_account"))
+
+        if error_count:
+            summary = f"❌ {error_count}个平台异常"
+        elif warning_count:
+            summary = f"⚠️ {warning_count}个平台即将过期"
+        else:
+            summary = "✅ 全部正常"
+
+        # 只通知有问题的平台
+        for r in results:
+            if r["status"] == "expired":
+                self._notify_cookie_expired(r["platform"], self._get_platform_cfg(r["platform"]).get("account", ""), reason=r["message"])
+            elif r["status"] == "warning":
+                self._notify_cookie_warning(r["platform"], self._get_platform_cfg(r["platform"]).get("account", ""), r.get("cookie_age_days", 0))
+
+        return {
+            "date": time.strftime("%Y-%m-%d %H:%M"),
+            "summary": summary,
+            "healthy": healthy_count,
+            "warning": warning_count,
+            "error": error_count,
+            "total": len(results),
+            "details": results,
+        }
+
+
 # ---------- singleton ----------
 
 social_upload_service = SocialUploadService()
@@ -504,7 +608,17 @@ def cross_post_social(video_path: str, title: str, desc: str = "", tags: str = "
 
 def douyin_health() -> Dict:
     """Check douyin cookie health. Call this from cron/automation."""
-    return social_upload_service.douyin_health_check()
+    return social_upload_service.platform_health_check("douyin")
+
+
+def all_platforms_health() -> List[Dict]:
+    """Check health of all enabled platforms."""
+    return social_upload_service.health_check_all()
+
+
+def daily_summary() -> Dict:
+    """One-call daily summary of all platforms."""
+    return social_upload_service.daily_summary()
 
 
 def is_social_configured() -> bool:

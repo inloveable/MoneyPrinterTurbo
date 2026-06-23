@@ -363,3 +363,12 @@ playlist = ""
 [social_upload.tencent]
 enabled = false
 account = ""
+
+########## Topic Picker (自动选题 - media-skills/news-skill 集成)
+# 基于 RSS 聚合 + LLM 评分筛选，自动从技术资讯中选出高质量短视频选题
+# 工作流: RSS 抓取(48h→评分→筛选→输出选题→生成视频
+# API: GET /topics/pick, GET /topics/random
+[topic_picker]
+enabled = true
+top_n = 5
+time_window_hours = 48
